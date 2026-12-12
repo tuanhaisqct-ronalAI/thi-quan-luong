@@ -28,6 +28,9 @@ button.alt{background:transparent;color:var(--acc)}
 .ans{margin:8px 0 0;font-weight:600;color:var(--bad)}
 .score{font-size:1.6rem;font-weight:700}
 .warn{color:var(--bad);min-height:1.4em;font-weight:600}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;margin:0 0 8px;font-weight:700;text-align:center}
+.bar.low{color:var(--bad);border-color:var(--bad)}
+h2{font-size:1.1rem;margin:22px 0 4px}
 </style>
 </head>
 <body>
@@ -41,38 +44,70 @@ const shuf=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math
 const norm=s=>String(s||"").toLowerCase().replace(/[\s.,;:!?"“”'’()]+/g," ").trim();
 let items=[],info={},warned=false;
 
+const PLAN={s:45,m:20,f:25,x:10},LIMIT=3600,SHEET_URL="https://script.google.com/macros/s/AKfycbw0aW-YE2zIEBfpLDa0w0Hv-7WPqBzDBk3iA4Dn1VcZ_wTb29VUbUsaXarx2rs1n9cM/exec";
+const PARTS={s:"Phần I. Chọn một đáp án đúng",m:"Phần II. Chọn nhiều đáp án đúng",f:"Phần III. Điền vào chỗ trống",x:"Phần IV. Ghép đôi"};
+const TOTAL=DATA.reduce((s,b)=>s+b.qs.length,0);
+let tmr=null,t0=0,exam=false;
+const fmt=s=>String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+const val=id=>document.getElementById(id).value.trim();
+
 function home(){
-  warned=false;
-  const sel=el("select",{id:"bai"},el("option",{value:"all",textContent:"Tất cả các bài ("+DATA.reduce((s,b)=>s+b.qs.length,0)+" câu)"}),
+  warned=false;clearInterval(tmr);
+  const sel=el("select",{id:"bai"},el("option",{value:"all",textContent:"Tất cả các bài ("+TOTAL+" câu)"}),
     DATA.map((b,i)=>el("option",{value:String(i),textContent:b.t+" ("+b.qs.length+" câu)"})));
+  const prac=el("div",{id:"prac",style:"display:none"},
+    el("label",{cls:"f",htmlFor:"bai",textContent:"Phạm vi luyện tập"}),sel,
+    el("label",{cls:"f",htmlFor:"num",textContent:"Số câu ngẫu nhiên (để trống = làm tất cả)"}),el("input",{type:"number",id:"num",min:"1",inputMode:"numeric"}));
+  const mode=el("select",{id:"mode",onchange:()=>{prac.style.display=mode.value==="luyen"?"block":"none"}},
+    el("option",{value:"thi",textContent:"Thi chính thức – 100 câu, 60 phút"}),
+    el("option",{value:"luyen",textContent:"Luyện tập – chọn bài, không giới hạn thời gian"}));
   root.replaceChildren(
     el("h1",{textContent:"Thi trắc nghiệm – Nghiệp vụ quân lương"}),
-    el("p",{cls:"mut",textContent:"Nhập thông tin, chọn phạm vi rồi bấm Bắt đầu. Hệ thống chấm điểm ngay khi bạn nộp bài."}),
+    el("p",{cls:"mut",textContent:"Nhập thông tin rồi bấm Bắt đầu. Thi chính thức có đồng hồ đếm ngược 60 phút, hết giờ bài tự nộp và kết quả được gửi cho giáo viên."}),
     el("div",{cls:"card"},
       el("label",{cls:"f",htmlFor:"name",textContent:"Họ và tên"}),el("input",{type:"text",id:"name",autocomplete:"name"}),
       el("label",{cls:"f",htmlFor:"cls",textContent:"Lớp"}),el("input",{type:"text",id:"cls"}),
-      el("label",{cls:"f",htmlFor:"bai",textContent:"Phạm vi thi"}),sel,
-      el("label",{cls:"f",htmlFor:"num",textContent:"Số câu ngẫu nhiên (để trống = làm tất cả)"}),el("input",{type:"number",id:"num",min:"1",inputMode:"numeric"}),
+      el("label",{cls:"f",htmlFor:"mode",textContent:"Chế độ"}),mode,prac,
       el("p",{cls:"warn",id:"err"}),
       el("button",{textContent:"Bắt đầu làm bài",onclick:start})));
 }
 
 function start(){
-  const name=document.getElementById("name").value.trim();
-  if(!name){document.getElementById("err").textContent="Vui lòng nhập họ và tên.";return}
-  const s=document.getElementById("bai");
-  info={name,cls:document.getElementById("cls").value.trim(),bai:s.selectedOptions[0].textContent.replace(/\s*\(.*\)$/,"")};
-  let qs=[];DATA.forEach((b,i)=>{if(s.value==="all"||+s.value===i)qs.push(...b.qs)});
-  qs=shuf(qs);const n=parseInt(document.getElementById("num").value,10);
-  if(n>0&&n<qs.length)qs=qs.slice(0,n);
-  items=qs.map(build);warned=false;
+  const name=val("name"),cls=val("cls");
+  if(!name||!cls){document.getElementById("err").textContent="Vui lòng nhập đầy đủ họ tên và lớp.";return}
+  exam=val("mode")==="thi";
+  let qs,label;
+  if(exam){
+    const by={s:[],m:[],f:[],x:[]};DATA.forEach(b=>b.qs.forEach(q=>by[q.t].push(q)));
+    qs=["s","m","f","x"].flatMap(t=>shuf(by[t]).slice(0,PLAN[t]));label="Thi chính thức";
+  }else{
+    const s=document.getElementById("bai");
+    label=s.selectedOptions[0].textContent.replace(/\s*\(.*\)$/,"");
+    qs=[];DATA.forEach((b,i)=>{if(s.value==="all"||+s.value===i)qs.push(...b.qs)});
+    qs=shuf(qs);const n=parseInt(document.getElementById("num").value,10);
+    if(n>0&&n<qs.length)qs=qs.slice(0,n);
+  }
+  info={name,cls,bai:label};items=qs.map(build);warned=false;
+  const kids=[];let last="";
+  items.forEach(it=>{if(exam&&it.q.t!==last){last=it.q.t;kids.push(el("h2",{textContent:PARTS[last]}))}kids.push(it.card)});
   root.replaceChildren(
-    el("h1",{textContent:info.bai+" – "+items.length+" câu"}),
-    el("p",{cls:"mut",textContent:info.name+(info.cls?" – lớp "+info.cls:"")}),
-    ...items.map(x=>x.card),
+    ...(exam?[el("div",{id:"bar",cls:"bar"})]:[]),
+    el("h1",{textContent:label+" – "+items.length+" câu"}),
+    el("p",{cls:"mut",textContent:name+" – lớp "+cls}),
+    ...kids,
     el("p",{cls:"warn",id:"warn"}),
-    el("button",{id:"sub",textContent:"Nộp bài",onclick:submit}));
+    el("button",{id:"sub",textContent:"Nộp bài",onclick:()=>submit(false)}));
   window.scrollTo(0,0);
+  t0=Date.now();
+  if(exam){tick();tmr=setInterval(tick,1000)}
+}
+
+function tick(){
+  const b=document.getElementById("bar");if(!b){clearInterval(tmr);return}
+  const left=Math.max(0,LIMIT-Math.floor((Date.now()-t0)/1000));
+  b.textContent="Còn lại "+fmt(left)+" · đã trả lời "+items.filter(x=>x.done()).length+"/"+items.length;
+  b.classList.toggle("low",left<300);
+  if(left===0){clearInterval(tmr);submit(true)}
 }
 
 function build(q,i){
@@ -106,27 +141,53 @@ function build(q,i){
   return it;
 }
 
-function submit(){
+const giv=it=>{const g=it.get(),k=it.q.t;
+  if(k==="s")return g||"";if(k==="m")return g.join(" | ");if(k==="f")return g;
+  return g.map((x,i)=>(i+1)+"-"+(x==null?"?":L[it.o.indexOf(x)])).join(",")};
+
+async function send(payload,st,retry){
+  retry.style.display="none";
+  if(!SHEET_URL){st.textContent="Chưa kết nối bảng điểm của giáo viên – hãy chụp màn hình kết quả gửi cho giáo viên.";return}
+  st.textContent="Đang gửi kết quả…";
+  try{
+    await fetch(SHEET_URL,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(payload)});
+    st.textContent="Đã gửi kết quả cho giáo viên ✓ (hãy chụp màn hình kết quả để dự phòng).";
+  }catch(e){
+    st.textContent="Chưa gửi được kết quả. Kiểm tra kết nối mạng rồi bấm “Gửi lại”.";retry.style.display="inline-block";
+  }
+}
+
+function submit(force){
+  if(!document.getElementById("sub"))return;
   const left=items.filter(x=>!x.done()).length;
-  if(left&&!warned){warned=true;document.getElementById("warn").textContent="Còn "+left+" câu chưa trả lời. Bấm “Nộp bài” lần nữa để nộp.";return}
+  if(!force&&left&&!warned){warned=true;document.getElementById("warn").textContent="Còn "+left+" câu chưa trả lời. Bấm “Nộp bài” lần nữa để nộp.";return}
+  clearInterval(tmr);
+  const secs=exam?Math.min(LIMIT,Math.floor((Date.now()-t0)/1000)):Math.floor((Date.now()-t0)/1000);
   let sc=0;
   items.forEach(it=>{
-    const r=it.right();if(r)sc++;
+    const r=it.right();it.r=r;if(r)sc++;
     it.card.classList.add(r?"ok":"bad");it.ins.forEach(x=>x.disabled=true);
     it.card.append(el("p",{cls:"ans",style:r?"color:var(--ok)":"",textContent:r?"Đúng ✓":"Sai ✗ – Đáp án đúng: "+it.show()}));
   });
   const pts=(sc/items.length*10).toFixed(2);
-  const txt=info.name+(info.cls?" – lớp "+info.cls:"")+" – "+info.bai+" – "+sc+"/"+items.length+" câu đúng ("+pts+"/10) – "+new Date().toLocaleString("vi-VN");
+  const txt=info.name+" – lớp "+info.cls+" – "+info.bai+" – "+sc+"/"+items.length+" câu đúng ("+pts+"/10) – làm trong "+fmt(secs)+" – "+new Date().toLocaleString("vi-VN");
   const out=el("input",{type:"text",readOnly:true,value:txt});
-  const msg=el("span",{cls:"mut"});
-  document.getElementById("sub").remove();document.getElementById("warn").remove();
+  const msg=el("span",{cls:"mut"}),st=el("p",{cls:"mut"});
+  const retry=el("button",{cls:"alt",textContent:"Gửi lại",style:"display:none"});
+  const payload={name:info.name,cls:info.cls,start:new Date(t0).toLocaleString("vi-VN"),end:new Date().toLocaleString("vi-VN"),
+    sec:secs,ok:sc,total:items.length,score:+pts,auto:!!force,
+    d:items.map((it,i)=>[i+1,it.q.q.slice(0,50),String(giv(it)).slice(0,80),it.r?1:0])};
+  retry.onclick=()=>send(payload,st,retry);
+  ["sub","warn","bar"].forEach(id=>{const e=document.getElementById(id);if(e)e.remove()});
   root.prepend(el("div",{cls:"card"},
     el("div",{cls:"score",textContent:sc+"/"+items.length+" câu đúng – "+pts+"/10"}),
-    el("p",{cls:"mut",textContent:"Chụp màn hình hoặc sao chép dòng dưới đây để nộp kết quả cho giáo viên."}),
+    force?el("p",{cls:"warn",textContent:"Đã hết giờ, bài được nộp tự động."}):"",
+    el("p",{cls:"mut",textContent:"Thời gian làm bài: "+fmt(secs)}),
     out,
     el("button",{textContent:"Sao chép kết quả",onclick:async()=>{try{await navigator.clipboard.writeText(txt);msg.textContent="Đã sao chép."}catch(e){out.select();msg.textContent="Hãy sao chép thủ công dòng trên."}}}),
-    el("button",{cls:"alt",textContent:"Làm lại",onclick:home}),msg));
+    el("button",{cls:"alt",textContent:"Làm lại",onclick:home}),retry,msg,st));
   window.scrollTo(0,0);
+  if(exam)send(payload,st,retry);
 }
 home();
 </script>
